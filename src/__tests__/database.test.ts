@@ -19,6 +19,7 @@ import {
   getExpirationDate,
   extendExpirationDate,
   listDatabases,
+  findDefaultDatabase,
   createDatabase,
   createTempDir,
   extractZip,
@@ -34,6 +35,7 @@ import {
   dropDatabase,
   removeFilestoreEntry,
   listUsers,
+  getInstalledModuleVersions,
   hashPassword,
   setUserLogin,
   setUserPassword,
@@ -245,6 +247,23 @@ describe('listDatabases', () => {
   });
 });
 
+describe('findDefaultDatabase', () => {
+  it('returns the name when a database with exactly this name exists', async () => {
+    mockExecFile.mockImplementationOnce(makeSuccess(' arturia \n arturia_test\n') as never);
+    expect(await findDefaultDatabase('arturia')).toBe('arturia');
+  });
+
+  it('returns null without partial matching', async () => {
+    mockExecFile.mockImplementationOnce(makeSuccess(' arboga19\n') as never);
+    expect(await findDefaultDatabase('arboga')).toBeNull();
+  });
+
+  it('returns null when psql fails', async () => {
+    mockExecFile.mockImplementationOnce(makeError('conn refused') as never);
+    expect(await findDefaultDatabase('arturia')).toBeNull();
+  });
+});
+
 describe('createDatabase / dropDatabase', () => {
   it('createDatabase: ok=true on success', async () => {
     mockExecFile.mockImplementationOnce(makeSuccess('') as never);
@@ -267,6 +286,25 @@ describe('createDatabase / dropDatabase', () => {
   it('dropDatabase: ok=false on failure', async () => {
     mockExecFile.mockImplementationOnce(makeError('in use', 'database "shop" is being accessed') as never);
     expect((await dropDatabase('shop')).ok).toBe(false);
+  });
+});
+
+describe('getInstalledModuleVersions', () => {
+  it('parses name/version rows and queries installed modules only', async () => {
+    mockExecFile.mockImplementationOnce(makeSuccess('base\t17.0.1.3\nmod_a\t17.0.1.0.2\nmod_b\t\n\n') as never);
+    const result = await getInstalledModuleVersions('mydb');
+    expect(result).toEqual({ ok: true, modules: { base: '17.0.1.3', mod_a: '17.0.1.0.2', mod_b: '' } });
+    const args = mockExecFile.mock.calls[0]![1] as string[];
+    expect(args).toContain('mydb');
+    expect(args.join(' ')).toContain("state = 'installed'");
+  });
+
+  it('ok=false on query failure', async () => {
+    mockExecFile.mockImplementationOnce(makeError('psql failed') as never);
+    const result = await getInstalledModuleVersions('nodb');
+    expect(result.ok).toBe(false);
+    expect(result.modules).toEqual({});
+    expect(result.error).toBeTruthy();
   });
 });
 

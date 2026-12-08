@@ -13,6 +13,16 @@ export interface ChangelogVersion {
 
 export const CHANGELOG: ChangelogVersion[] = [
   {
+    version: '0.2.54',
+    date: '2026-12-08',
+    entries: [
+      { type: 'feat', label: 'Lancement d\'un service : option --auto-update qui met à jour les modules custom dont la version du manifest diffère de celle en base (montée ou descente de version)' },
+      { type: 'feat', label: 'Lancement d\'un service : -d prérempli avec le nom du service si une base de ce nom existe' },
+      { type: 'feat', label: 'Lancement d\'un service : port HTTP libre choisi automatiquement à partir du port du .conf quand -p n\'est pas renseigné' },
+      { type: 'feat', label: 'nupo start : flag --auto-update, base par défaut et port libre automatique' },
+    ],
+  },
+  {
     version: '0.2.53',
     date: '2026-11-18',
     entries: [

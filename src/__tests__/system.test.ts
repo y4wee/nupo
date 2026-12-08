@@ -16,7 +16,7 @@ import clipboard from 'clipboardy';
 import { openSync, writeSync, closeSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { createServer, Server } from 'net';
-import { extractCopyableCommand, copyToClipboard, openInEditor, runInTerminal, checkPortAvailability } from '../services/system.js';
+import { extractCopyableCommand, copyToClipboard, openInEditor, runInTerminal, checkPortAvailability, findFreePort } from '../services/system.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -121,5 +121,19 @@ describe('checkPortAvailability', () => {
     blocker = null;
     expect(await checkPortAvailability(port)).toBe('available');
     expect(await checkPortAvailability(port)).toBe('available');
+  });
+});
+
+describe('findFreePort', () => {
+  it('returns the first available port, checking in order', async () => {
+    const check = vi.fn(async (port: number) => (port < 8019 ? 'in_use' as const : 'available' as const));
+    expect(await findFreePort(8017, 8999, check)).toBe(8019);
+    expect(check.mock.calls.map(c => c[0])).toEqual([8017, 8018, 8019]);
+  });
+
+  it('returns null when no port in the range is available', async () => {
+    const check = vi.fn(async () => 'in_use' as const);
+    expect(await findFreePort(8998, 8999, check)).toBeNull();
+    expect(check).toHaveBeenCalledTimes(2);
   });
 });

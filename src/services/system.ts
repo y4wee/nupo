@@ -75,3 +75,15 @@ export function checkPortAvailability(port: number): Promise<PortAvailability> {
     server.listen(port, '0.0.0.0');
   });
 }
+
+/** Returns the first available port in [start, end], or null if none is free. */
+export async function findFreePort(
+  start: number,
+  end: number,
+  check: (port: number) => Promise<PortAvailability> = checkPortAvailability,
+): Promise<number | null> {
+  for (let port = start; port <= end; port++) {
+    if ((await check(port)) === 'available') return port;
+  }
+  return null;
+}

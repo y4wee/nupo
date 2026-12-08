@@ -147,6 +147,11 @@ export async function listDatabases(): Promise<string[]> {
   }
 }
 
+/** Returns `name` if a database with exactly this name exists, otherwise null */
+export async function findDefaultDatabase(name: string): Promise<string | null> {
+  return (await listDatabases()).includes(name) ? name : null;
+}
+
 /** Creates a new PostgreSQL database owned by odoo */
 export async function createDatabase(name: string): Promise<DatabaseResult> {
   try {
@@ -518,6 +523,31 @@ export async function listUsers(dbName: string): Promise<{ ok: boolean; users: O
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stderrOutput?: string };
     return { ok: false, users: [], error: e.stderrOutput?.trim() || e.message };
+  }
+}
+
+/** Lists installed modules (name -> latest_version) from ir_module_module */
+export async function getInstalledModuleVersions(
+  dbName: string,
+): Promise<{ ok: boolean; modules: Record<string, string>; error?: string }> {
+  try {
+    const { stdout } = await execFileAsync('psql', [
+      '--no-password',
+      '--tuples-only',
+      '--no-align',
+      '--field-separator', '\t',
+      '--dbname', dbName,
+      '--command', "SELECT name, latest_version FROM ir_module_module WHERE state = 'installed'",
+    ]);
+    const modules: Record<string, string> = {};
+    for (const line of stdout.split('\n')) {
+      const [name, version] = line.trim().split('\t');
+      if (name) modules[name] = version?.trim() ?? '';
+    }
+    return { ok: true, modules };
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { stderrOutput?: string };
+    return { ok: false, modules: {}, error: e.stderrOutput?.trim() || e.message };
   }
 }
 

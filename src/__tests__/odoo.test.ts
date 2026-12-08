@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -11,7 +11,19 @@ import {
   parseCustomOverride,
   findMissingCustomPath,
   dirExists,
+  resolveAutoUpdateModules,
+  mergeModuleLists,
+  readConfHttpPort,
+  httpPortForBranch,
+  resolveFreeHttpPort,
 } from '../services/odoo.js';
+import { findFreePort } from '../services/system.js';
+import { getInstalledModuleVersions } from '../services/database.js';
+
+vi.mock('../services/database.js', () => ({ getInstalledModuleVersions: vi.fn() }));
+const mockInstalled = vi.mocked(getInstalledModuleVersions);
+vi.mock('../services/system.js', () => ({ findFreePort: vi.fn() }));
+const mockFindFreePort = vi.mocked(findFreePort);
 import type { NupoConfig, OdooVersion } from '../types/index.js';
 
 let root: string;
@@ -275,5 +287,83 @@ describe('buildLaunchCmd', () => {
     const idx = args.indexOf('--dev');
     expect(idx).toBeGreaterThan(-1);
     expect(args[idx + 1]).toBe('xml,reload');
+  });
+});
+
+describe('resolveAutoUpdateModules', () => {
+  it('returns custom modules whose manifest version differs from the database', async () => {
+    const custom = join(root, 'custom');
+    for (const [name, version] of [['mod_up', '1.1'], ['mod_down', '1.0'], ['mod_same', '1.0']] as const) {
+      await mkdir(join(custom, name), { recursive: true });
+      await writeFile(join(custom, name, '__manifest__.py'), `{'version': '${version}'}`, 'utf-8');
+    }
+    mockInstalled.mockResolvedValueOnce({
+      ok: true,
+      modules: { mod_up: '17.0.1.0', mod_down: '17.0.2.0', mod_same: '17.0.1.0', sale: '17.0.1.2' },
+    });
+    const service = await buildServiceConfig(version, join(versionPath, 'config', 'svc.conf'), custom);
+    const result = await resolveAutoUpdateModules(service, 'mydb');
+    expect(mockInstalled).toHaveBeenCalledWith('mydb');
+    expect(result).toEqual({ ok: true, modules: ['mod_down', 'mod_up'] });
+  });
+
+  it('forwards the database error', async () => {
+    mockInstalled.mockResolvedValueOnce({ ok: false, modules: {}, error: 'database "x" does not exist' });
+    const service = await buildServiceConfig(version, join(versionPath, 'config', 'svc.conf'), '');
+    const result = await resolveAutoUpdateModules(service, 'x');
+    expect(result).toEqual({ ok: false, modules: [], error: 'database "x" does not exist' });
+  });
+});
+
+describe('mergeModuleLists', () => {
+  it('merges manual and extra modules without duplicates', () => {
+    expect(mergeModuleLists('mod_a, mod_b', ['mod_b', 'mod_c'])).toBe('mod_a,mod_b,mod_c');
+  });
+
+  it('handles an empty manual list', () => {
+    expect(mergeModuleLists('', ['mod_a'])).toBe('mod_a');
+    expect(mergeModuleLists('', [])).toBe('');
+  });
+});
+
+describe('readConfHttpPort', () => {
+  it('reads http_port from the .conf', async () => {
+    const conf = join(versionPath, 'config', 'svc.conf');
+    await writeFile(conf, '[options]\nhttp_port = 8017\ngevent_port = 8072\n', 'utf-8');
+    expect(await readConfHttpPort(conf)).toBe(8017);
+  });
+
+  it('returns null when http_port is missing or the file does not exist', async () => {
+    const conf = join(versionPath, 'config', 'svc.conf');
+    await writeFile(conf, '[options]\ngevent_port = 8072\n', 'utf-8');
+    expect(await readConfHttpPort(conf)).toBeNull();
+    expect(await readConfHttpPort(join(root, 'missing.conf'))).toBeNull();
+  });
+});
+
+describe('httpPortForBranch', () => {
+  it('returns 8000 + major version, 8069 when unknown', () => {
+    expect(httpPortForBranch('17.0')).toBe(8017);
+    expect(httpPortForBranch('master')).toBe(8069);
+  });
+});
+
+describe('resolveFreeHttpPort', () => {
+  it('searches from the .conf http_port up to 8999', async () => {
+    const conf = join(versionPath, 'config', 'svc.conf');
+    await writeFile(conf, '[options]\nhttp_port = 8117\n', 'utf-8');
+    mockFindFreePort.mockResolvedValueOnce(8118);
+    const service = await buildServiceConfig(version, conf, '');
+    expect(await resolveFreeHttpPort(service)).toBe(8118);
+    expect(mockFindFreePort).toHaveBeenCalledWith(8117, 8999);
+  });
+
+  it('falls back to the branch port when the .conf has no http_port', async () => {
+    const conf = join(versionPath, 'config', 'svc.conf');
+    await writeFile(conf, '[options]\n', 'utf-8');
+    mockFindFreePort.mockResolvedValueOnce(null);
+    const service = await buildServiceConfig(version, conf, '');
+    expect(await resolveFreeHttpPort(service)).toBeNull();
+    expect(mockFindFreePort).toHaveBeenCalledWith(8017, 8999);
   });
 });

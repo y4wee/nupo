@@ -5,7 +5,8 @@ import { App } from './App.js';
 import { CliStartArgs } from './types/index.js';
 import { configExists, readConfig, patchConfig } from './services/config.js';
 import { setupVsCode } from './services/ide.js';
-import { buildLaunchCmd, discoverServices } from './services/odoo.js';
+import { buildLaunchCmd, discoverServices, resolveAutoUpdateModules, mergeModuleLists, resolveFreeHttpPort, MAX_AUTO_HTTP_PORT } from './services/odoo.js';
+import { findDefaultDatabase } from './services/database.js';
 import { spawn } from 'node:child_process';
 
 // ── Help ─────────────────────────────────────────────────────────────────────
@@ -30,6 +31,7 @@ OPTIONS DE START
   --stop-after-init             Arrête Odoo après l'initialisation
   --no-http                     Désactive le serveur HTTP
   --shell                       Lance en mode shell interactif
+  --auto-update                 Update custom modules whose manifest version differs from the database (requires -d)
 
 EXEMPLES
   nupo
@@ -38,6 +40,7 @@ EXEMPLES
   nupo start mon_service -d ma_base -i mon_module --stop-after-init
   nupo start mon_service --shell
   nupo start mon_service --no-http
+  nupo start mon_service -d ma_base --auto-update
   nupo code 18.0
   nupo code 17.0
 
@@ -50,7 +53,7 @@ function parseCliArgs(): CliStartArgs | null {
   const args = rawArgs;
   if (args[0] !== 'start' || !args[1]) return null;
 
-  const result: CliStartArgs = { serviceName: args[1]!, stopAfterInit: false, noHttp: false, shell: false };
+  const result: CliStartArgs = { serviceName: args[1]!, stopAfterInit: false, noHttp: false, shell: false, autoUpdate: false };
 
   for (let i = 2; i < args.length; i++) {
     switch (args[i]) {
@@ -60,6 +63,7 @@ function parseCliArgs(): CliStartArgs | null {
       case '--stop-after-init': result.stopAfterInit = true; break;
       case '--no-http':         result.noHttp        = true; break;
       case '--shell':           result.shell          = true; break;
+      case '--auto-update':     result.autoUpdate     = true; break;
     }
   }
 
@@ -134,14 +138,43 @@ if (startupArgs) {
     process.exit(1);
   }
 
+  const db = startupArgs.db ?? (await findDefaultDatabase(service.name)) ?? '';
+  if (db && !startupArgs.db) process.stdout.write(`nupo: database: ${db}\n`);
+
+  let module = startupArgs.module ?? '';
+  if (startupArgs.autoUpdate) {
+    if (!db) {
+      process.stderr.write(`nupo: --auto-update requires -d, skipped\n`);
+    } else {
+      const result = await resolveAutoUpdateModules(service, db);
+      if (!result.ok) {
+        process.stderr.write(`nupo: auto-update skipped: ${result.error ?? 'unknown error'}\n`);
+      } else {
+        module = mergeModuleLists(module, result.modules);
+        process.stdout.write(result.modules.length > 0
+          ? `nupo: auto-update: ${result.modules.join(',')}\n`
+          : `nupo: auto-update: all modules up to date\n`);
+      }
+    }
+  }
+
+  let httpPort: number | undefined;
+  if (!startupArgs.shell && !startupArgs.noHttp) {
+    httpPort = (await resolveFreeHttpPort(service)) ?? undefined;
+    process.stdout.write(httpPort !== undefined
+      ? `nupo: http port: ${httpPort}\n`
+      : `nupo: no free HTTP port found up to ${MAX_AUTO_HTTP_PORT}, using the .conf port\n`);
+  }
+
   const { cmd, args } = buildLaunchCmd(service, {
     shell:         startupArgs.shell,
-    db:            startupArgs.db      ?? '',
-    module:        startupArgs.module  ?? '',
+    db,
+    module,
     install:       startupArgs.install ?? '',
     stopAfterInit: startupArgs.stopAfterInit,
     noHttp:        startupArgs.noHttp,
     devFeatures:   [],
+    httpPort,
   });
 
   const child = spawn(cmd, args, { stdio: 'inherit' });

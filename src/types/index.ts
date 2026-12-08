@@ -93,6 +93,7 @@ export interface CliStartArgs {
   stopAfterInit: boolean;
   noHttp: boolean;
   shell: boolean;
+  autoUpdate: boolean;
 }
 
 export type Screen = 'home' | 'init' | 'odoo' | 'database' | 'ide' | 'config' | 'changelog';

@@ -1,5 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 /** Recursively finds all __manifest__.py files under a directory. */
 async function findManifests(dir: string): Promise<string[]> {
@@ -52,4 +52,50 @@ export async function scanManifestDependencies(customPath: string): Promise<Mani
   }
 
   return { deps: [...seen].sort(), manifestCount: manifests.length };
+}
+
+/** Extracts the 'version' value from a manifest file content (Odoo defaults to '1.0'). */
+function extractVersion(content: string): string {
+  const m = content.match(/['"]version['"]\s*:\s*['"]([^'"]+)['"]/);
+  return m ? m[1]!.trim() : '1.0';
+}
+
+/**
+ * Scans __manifest__.py files under each path, in order, and returns
+ * module name -> manifest version. The first occurrence of a module wins,
+ * matching Odoo's addons-path resolution.
+ */
+export async function scanManifestVersions(paths: string[]): Promise<Record<string, string>> {
+  const versions: Record<string, string> = {};
+  for (const dir of paths) {
+    for (const path of await findManifests(dir)) {
+      const name = basename(dirname(path));
+      if (name in versions) continue;
+      try {
+        versions[name] = extractVersion(await readFile(path, 'utf-8'));
+      } catch { /* skip unreadable files */ }
+    }
+  }
+  return versions;
+}
+
+/** Mirrors Odoo's adapt_version(): prefixes the series unless already present. */
+export function normalizeModuleVersion(version: string, series: string): string {
+  if (version === series || !version.startsWith(`${series}.`)) return `${series}.${version}`;
+  return version;
+}
+
+/**
+ * Returns installed modules whose manifest version differs from the
+ * version stored in the database (upgrade or downgrade), sorted by name.
+ */
+export function computeModulesToUpdate(
+  manifestVersions: Record<string, string>,
+  installedVersions: Record<string, string>,
+  series: string,
+): string[] {
+  return Object.keys(installedVersions)
+    .filter(name => name in manifestVersions)
+    .filter(name => normalizeModuleVersion(manifestVersions[name]!, series) !== installedVersions[name])
+    .sort();
 }

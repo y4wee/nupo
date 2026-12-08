@@ -3,7 +3,8 @@ import { Box, Text, useInput } from 'ink';
 import TextInput from 'ink-text-input';
 import { spawn, ChildProcess } from 'child_process';
 import { NupoConfig, OdooServiceConfig, getPrimaryColor, getSecondaryColor, getTextColor, getCursorColor, CliStartArgs } from '../types/index.js';
-import { buildAddonsPaths, buildLaunchCmd, discoverServices, LaunchOpts } from '../services/odoo.js';
+import { buildAddonsPaths, buildLaunchCmd, discoverServices, LaunchOpts, resolveAutoUpdateModules, mergeModuleLists, resolveFreeHttpPort, httpPortForBranch, MAX_AUTO_HTTP_PORT } from '../services/odoo.js';
+import { findDefaultDatabase } from '../services/database.js';
 import { LeftPanel } from '../components/LeftPanel.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { copyToClipboard, checkPortAvailability } from '../services/system.js';
@@ -25,6 +26,7 @@ const ARGS_ITEMS = [
   { key: 'db'              as const, label: '-d <database>',     type: 'input'  as const },
   { key: 'port'            as const, label: '-p <port>',         type: 'input'  as const },
   { key: 'module'          as const, label: '-u <module>',       type: 'input'  as const },
+  { key: 'auto_update'     as const, label: '--auto-update',     type: 'toggle' as const },
   { key: 'install'         as const, label: '-i <module>',       type: 'input'  as const },
   { key: 'stop_after_init' as const, label: '--stop-after-init', type: 'toggle' as const },
   { key: 'no_http'         as const, label: '--no-http',         type: 'toggle' as const },
@@ -43,11 +45,6 @@ const DEV_OPTIONS: { key: string; label: string; description: string }[] = [
 ];
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-function httpPortForBranch(branch: string): number {
-  const m = branch.match(/(\d+)\./);
-  return m ? 8000 + parseInt(m[1]!, 10) : 8069;
-}
 
 
 const LEVEL_COLORS: Record<string, string> = {
@@ -103,6 +100,7 @@ export function StartServiceScreen({
   const [useShell,      setUseShell]      = useState(false);
   const [dbName,        setDbName]        = useState('');
   const [moduleName,    setModuleName]    = useState('');
+  const [autoUpdate,    setAutoUpdate]    = useState(false);
   const [installName,   setInstallName]   = useState('');
   const [stopAfterInit, setStopAfterInit] = useState(false);
   const [noHttp,        setNoHttp]        = useState(false);
@@ -143,7 +141,14 @@ export function StartServiceScreen({
   }, []);
 
   const service  = initialService ?? services[selected] as OdooServiceConfig | undefined;
-  const warnNoDb = !!(moduleName || installName) && !dbName;
+
+  useEffect(() => {
+    if (!service) return;
+    void findDefaultDatabase(service.name).then(db => {
+      if (db && mountedRef.current) setDbName(prev => prev || db);
+    });
+  }, [service?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  const warnNoDb = !!(moduleName || installName || autoUpdate) && !dbName;
 
   // Fixed rows consumed outside the log box:
   // App borders(2) + Header(2) + running view padY(2) + gaps(4)
@@ -156,6 +161,7 @@ export function StartServiceScreen({
   const launchService = (
     svc?: OdooServiceConfig,
     overrideOpts?: LaunchOpts,
+    initialLogs: string[] = [],
   ) => {
     const target = svc ?? service;
     if (!target) return;
@@ -163,7 +169,7 @@ export function StartServiceScreen({
 
     activeServiceRef.current = target;
     activePortRef.current = opts.httpPort ?? null;
-    setLogs([]);
+    setLogs(initialLogs);
     setExitCode(null);
     setScrollOffset(0);
     setStep('running');
@@ -196,6 +202,31 @@ export function StartServiceScreen({
       }
       onServiceStopped();
     });
+  };
+
+  const prepareAndLaunch = async () => {
+    if (!service) return;
+    const info: string[] = [];
+
+    let module = moduleName;
+    if (autoUpdate && dbName) {
+      const result = await resolveAutoUpdateModules(service, dbName);
+      module = mergeModuleLists(moduleName, result.modules);
+      info.push(!result.ok
+        ? `[nupo] auto-update skipped: ${result.error ?? 'unknown error'}`
+        : result.modules.length > 0
+          ? `[nupo] auto-update: ${result.modules.join(',')}`
+          : '[nupo] auto-update: all modules up to date');
+    }
+
+    let port = httpPort ?? undefined;
+    if (port === undefined && !useShell && !noHttp) {
+      port = (await resolveFreeHttpPort(service)) ?? undefined;
+      if (port === undefined) info.push(`[nupo] no free HTTP port found up to ${MAX_AUTO_HTTP_PORT}, using the .conf port`);
+    }
+
+    if (!mountedRef.current) return;
+    launchService(service, { shell: useShell, db: dbName, module, install: installName, stopAfterInit, noHttp, devFeatures, httpPort: port }, info);
   };
 
   // ── Auto-start from CLI ────────────────────────────────────────────────────
@@ -238,6 +269,7 @@ export function StartServiceScreen({
         case 'shell':           setUseShell(p => !p); break;
         case 'stop_after_init': setStopAfterInit(p => !p); break;
         case 'no_http':         setNoHttp(p => !p); break;
+        case 'auto_update':     setAutoUpdate(p => !p); break;
         case 'db':      setInputValue(dbName);      setStep('input_db');      break;
         case 'port':
           setInputValue(httpPort !== null ? String(httpPort) : '');
@@ -247,7 +279,7 @@ export function StartServiceScreen({
         case 'module':  setInputValue(moduleName);  setStep('input_module');  break;
         case 'install': setInputValue(installName); setStep('input_install'); break;
         case 'dev':     setDevCursor(0);            setStep('select_dev');    break;
-        case 'launch':  launchService(); break;
+        case 'launch':  void prepareAndLaunch(); break;
       }
     }
   }, { isActive: step === 'args_list' });
@@ -394,6 +426,7 @@ export function StartServiceScreen({
     db:              !!dbName,
     port:            httpPort !== null,
     module:          !!moduleName,
+    auto_update:     autoUpdate,
     install:         !!installName,
     stop_after_init: stopAfterInit,
     no_http:         noHttp,

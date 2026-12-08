@@ -1,7 +1,10 @@
 import { join, isAbsolute, basename } from 'path';
 import { existsSync } from 'fs';
-import { readdir, stat } from 'fs/promises';
+import { readdir, readFile, stat } from 'fs/promises';
 import { NupoConfig, OdooVersion, OdooServiceConfig } from '../types/index.js';
+import { getInstalledModuleVersions } from './database.js';
+import { findFreePort } from './system.js';
+import { scanManifestVersions, computeModulesToUpdate } from './manifest.js';
 
 export async function dirExists(p: string): Promise<boolean> {
   try { return (await stat(p)).isDirectory(); } catch { return false; }
@@ -135,4 +138,49 @@ export function buildLaunchCmd(
   if (opts.devFeatures.length > 0) args.push('--dev', opts.devFeatures.join(','));
 
   return { cmd: python, args };
+}
+
+// ── Auto update ─────────────────────────────────────────────────────────────
+
+/** Finds the service's custom modules whose manifest version differs from the database. */
+export async function resolveAutoUpdateModules(
+  service: OdooServiceConfig,
+  dbName: string,
+): Promise<{ ok: boolean; modules: string[]; error?: string }> {
+  const installed = await getInstalledModuleVersions(dbName);
+  if (!installed.ok) return { ok: false, modules: [], error: installed.error };
+  const manifests = await scanManifestVersions(service.customAddonsPaths);
+  return { ok: true, modules: computeModulesToUpdate(manifests, installed.modules, service.branch) };
+}
+
+/** Merges a comma-separated module list with extra modules, without duplicates. */
+export function mergeModuleLists(manual: string, extra: string[]): string {
+  const manualList = manual.split(',').map(m => m.trim()).filter(Boolean);
+  return [...new Set([...manualList, ...extra])].join(',');
+}
+
+// ── HTTP port ───────────────────────────────────────────────────────────────
+
+export const MAX_AUTO_HTTP_PORT = 8999;
+
+/** Reads http_port from an Odoo .conf file, or null if absent/unreadable. */
+export async function readConfHttpPort(confPath: string): Promise<number | null> {
+  try {
+    const match = (await readFile(confPath, 'utf8')).match(/^http_port\s*=\s*(\d+)\s*$/m);
+    return match ? parseInt(match[1]!, 10) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Default port when the .conf has none: 8000 + major version (8069 if unknown). */
+export function httpPortForBranch(branch: string): number {
+  const m = branch.match(/(\d+)\./);
+  return m ? 8000 + parseInt(m[1]!, 10) : 8069;
+}
+
+/** First free port starting from the service's .conf http_port, up to MAX_AUTO_HTTP_PORT. */
+export async function resolveFreeHttpPort(service: OdooServiceConfig): Promise<number | null> {
+  const start = (await readConfHttpPort(service.confPath)) ?? httpPortForBranch(service.branch);
+  return findFreePort(start, MAX_AUTO_HTTP_PORT);
 }

@@ -2,7 +2,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { scanManifestDependencies } from '../services/manifest.js';
+import {
+  scanManifestDependencies,
+  scanManifestVersions,
+  normalizeModuleVersion,
+  computeModulesToUpdate,
+} from '../services/manifest.js';
 
 let root: string;
 
@@ -83,5 +88,73 @@ describe('scanManifestDependencies', () => {
     await writeFile(join(root, 'mod_a', '__init__.py'), `import foo`, 'utf-8');
     const result = await scanManifestDependencies(root);
     expect(result.manifestCount).toBe(0);
+  });
+});
+
+describe('scanManifestVersions', () => {
+  it('returns an empty map when no path exists', async () => {
+    expect(await scanManifestVersions([join(root, 'missing')])).toEqual({});
+  });
+
+  it('reads versions with single and double quotes, defaulting to 1.0', async () => {
+    await writeManifest(join(root, 'repo', 'mod_a'), `{'name': 'A', 'version': '17.0.1.2.0'}`);
+    await writeManifest(join(root, 'repo', 'mod_b'), `{"name": "B", "version": "1.1"}`);
+    await writeManifest(join(root, 'repo', 'mod_c'), `{'name': 'C'}`);
+    expect(await scanManifestVersions([join(root, 'repo')])).toEqual({
+      mod_a: '17.0.1.2.0',
+      mod_b: '1.1',
+      mod_c: '1.0',
+    });
+  });
+
+  it('finds modules nested in sub-folders', async () => {
+    await writeManifest(join(root, 'repo', 'sub', 'mod_a'), `{'version': '2.0'}`);
+    expect(await scanManifestVersions([join(root, 'repo')])).toEqual({ mod_a: '2.0' });
+  });
+
+  it('keeps the first occurrence across paths, in order', async () => {
+    await writeManifest(join(root, 'first', 'mod_a'), `{'version': '1.0'}`);
+    await writeManifest(join(root, 'second', 'mod_a'), `{'version': '9.0'}`);
+    await writeManifest(join(root, 'second', 'mod_b'), `{'version': '3.0'}`);
+    expect(await scanManifestVersions([join(root, 'first'), join(root, 'second')])).toEqual({
+      mod_a: '1.0',
+      mod_b: '3.0',
+    });
+  });
+});
+
+describe('normalizeModuleVersion', () => {
+  it('prefixes the series on short versions', () => {
+    expect(normalizeModuleVersion('1.0.3', '17.0')).toBe('17.0.1.0.3');
+  });
+
+  it('keeps versions already prefixed with the series', () => {
+    expect(normalizeModuleVersion('17.0.1.0.3', '17.0')).toBe('17.0.1.0.3');
+  });
+
+  it('prefixes a version equal to the series', () => {
+    expect(normalizeModuleVersion('17.0', '17.0')).toBe('17.0.17.0');
+  });
+
+  it('prefixes versions of another series', () => {
+    expect(normalizeModuleVersion('16.0.1.0', '17.0')).toBe('17.0.16.0.1.0');
+  });
+});
+
+describe('computeModulesToUpdate', () => {
+  it('returns installed modules whose version is higher or lower, sorted', () => {
+    const manifests = { mod_c: '1.1', mod_a: '17.0.1.0', mod_b: '2.0', mod_same: '1.0' };
+    const installed = { mod_c: '17.0.1.0', mod_a: '17.0.2.0', mod_b: '17.0.2.0', mod_same: '17.0.1.0' };
+    expect(computeModulesToUpdate(manifests, installed, '17.0')).toEqual(['mod_a', 'mod_c']);
+  });
+
+  it('ignores modules not installed or without a manifest', () => {
+    const manifests = { not_installed: '2.0' };
+    const installed = { sale: '17.0.1.2' };
+    expect(computeModulesToUpdate(manifests, installed, '17.0')).toEqual([]);
+  });
+
+  it('flags an installed module with an empty database version', () => {
+    expect(computeModulesToUpdate({ mod_a: '1.0' }, { mod_a: '' }, '17.0')).toEqual(['mod_a']);
   });
 });
